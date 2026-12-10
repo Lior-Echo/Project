@@ -134,6 +134,28 @@ def today():
     return datetime.date.today()
 
 
+def now_stamp():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def fmt_when(item):
+    """条目添加的时间：有 created 就显示「日期 + 时分」，老数据退回 date"""
+    s = item.get("created")
+    if s:
+        try:
+            dt = datetime.datetime.strptime(s, "%Y-%m-%d %H:%M")
+            return "%s %s" % (fmt_friendly(dt.date()), dt.strftime("%H:%M"))
+        except Exception:
+            pass
+    d = item.get("date")
+    if d:
+        try:
+            return fmt_friendly(datetime.date.fromisoformat(d))
+        except Exception:
+            pass
+    return ""
+
+
 def fmt_friendly(d):
     t = today()
     if d == t:
@@ -791,7 +813,8 @@ class TodoApp:
         text = self.entry.get().strip()
         if not text:
             return
-        self.tasks.append({"text": text, "done": False, "date": today().isoformat()})
+        self.tasks.append({"text": text, "done": False, "date": today().isoformat(),
+                             "created": now_stamp()})
         self.entry.delete(0, "end")
         self.save()
         self.render()
@@ -865,7 +888,7 @@ class TodoApp:
         text = self.entry.get().strip()
         if not text:
             return
-        self.habits.append({"text": text, "records": []})
+        self.habits.append({"text": text, "records": [], "created": now_stamp()})
         self.entry.delete(0, "end")
         self.save_habits()
         self.render()
@@ -973,16 +996,25 @@ class TodoApp:
             mark.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
 
             f = tkfont.Font(family=FONT, size=10, overstrike=False)
+            box = tk.Frame(row, bg=CARD)
+            box.pack(side="left", fill="x", expand=True, pady=4)
             lbl = tk.Label(
-                row, text=h["text"], bg=CARD, fg=FG, font=f,
-                anchor="w", justify="left", wraplength=170,
+                box, text=h["text"], bg=CARD, fg=FG, font=f,
+                anchor="w", justify="left", wraplength=215,
             )
-            lbl.pack(side="left", fill="x", expand=True, pady=6)
+            lbl.pack(anchor="w")
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
 
-            sp = "连续 %d 天" % streak if streak > 0 else "未开始"
-            tk.Label(row, text=sp, bg=CARD, fg=DONE_GREEN if done else MUTED,
-                     font=(FONT, 8)).pack(side="right", padx=(0, 6))
+            meta = []
+            when = fmt_when(h)
+            if when:
+                meta.append("%s 创建" % when)
+            meta.append(("连续 %d 天" % streak) if streak > 0 else "未开始")
+            mlbl = tk.Label(box, text=" · ".join(meta), bg=CARD,
+                            fg=(DONE_GREEN if done else MUTED), font=(FONT, 8),
+                            anchor="w", justify="left", wraplength=215)
+            mlbl.pack(anchor="w")
+            mlbl.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
 
             x = tk.Label(row, text="\u2715", bg=CARD, fg=MUTED, cursor="hand2",
                          font=(FONT, 9))
@@ -1023,11 +1055,7 @@ class TodoApp:
             lbl.pack(side="left", fill="x", expand=True, pady=6)
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle(i))
 
-            try:
-                d = datetime.date.fromisoformat(t.get("date", today().isoformat()))
-                dtext = fmt_friendly(d)
-            except Exception:
-                dtext = ""
+            dtext = fmt_when(t)
             if dtext:
                 tk.Label(row, text=dtext, bg=CARD, fg=MUTED,
                          font=(FONT, 8)).pack(side="right", padx=(0, 6))
