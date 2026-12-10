@@ -139,18 +139,23 @@ def now_stamp():
 
 
 def fmt_when(item):
-    """条目添加的时间：有 created 就显示「日期 + 时分」，老数据退回 date"""
+    """永远显示绝对的创建时间，不随日子推移变形"""
     s = item.get("created")
     if s:
         try:
             dt = datetime.datetime.strptime(s, "%Y-%m-%d %H:%M")
-            return "%s %s" % (fmt_friendly(dt.date()), dt.strftime("%H:%M"))
+            if dt.year == today().year:
+                return dt.strftime("%m-%d %H:%M")
+            return dt.strftime("%Y-%m-%d %H:%M")
         except Exception:
             pass
     d = item.get("date")
     if d:
         try:
-            return fmt_friendly(datetime.date.fromisoformat(d))
+            dt = datetime.date.fromisoformat(d)
+            if dt.year == today().year:
+                return dt.strftime("%m-%d")
+            return dt.strftime("%Y-%m-%d")
         except Exception:
             pass
     return ""
@@ -1005,12 +1010,24 @@ class TodoApp:
             lbl.pack(anchor="w")
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
 
-            meta = []
+            # 第一行：创建时间（永远绝对）
             when = fmt_when(h)
             if when:
-                meta.append("%s 创建" % when)
-            meta.append(("连续 %d 天" % streak) if streak > 0 else "未开始")
-            mlbl = tk.Label(box, text=" · ".join(meta), bg=CARD,
+                l1 = tk.Label(box, text="%s 创建" % when, bg=CARD, fg=MUTED,
+                              font=(FONT, 8), anchor="w")
+                l1.pack(anchor="w")
+                l1.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
+
+            # 第二行：累计打卡天数 + 连续天数
+            total_days = len(set(h.get("records", [])))
+            if total_days > 0:
+                parts = ["累计打卡 %d 天" % total_days]
+                if streak > 0:
+                    parts.append("连续 %d 天" % streak)
+                mtext = " · ".join(parts)
+            else:
+                mtext = "还没打过卡"
+            mlbl = tk.Label(box, text=mtext, bg=CARD,
                             fg=(DONE_GREEN if done else MUTED), font=(FONT, 8),
                             anchor="w", justify="left", wraplength=215)
             mlbl.pack(anchor="w")
@@ -1046,19 +1063,24 @@ class TodoApp:
             mark.pack(side="left", padx=(8, 6), pady=6)
             mark.bind("<Button-1>", lambda e, i=i: self.toggle(i))
 
+            box = tk.Frame(row, bg=CARD)
+            box.pack(side="left", fill="x", expand=True, pady=4)
             f = tkfont.Font(family=FONT, size=10, overstrike=done)
             lbl = tk.Label(
-                row, text=t["text"], bg=CARD,
+                box, text=t["text"], bg=CARD,
                 fg=(DONE_TEXT if done else FG), font=f,
-                anchor="w", justify="left", wraplength=240,
+                anchor="w", justify="left", wraplength=300,
             )
-            lbl.pack(side="left", fill="x", expand=True, pady=6)
+            lbl.pack(anchor="w")
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle(i))
 
             dtext = fmt_when(t)
             if dtext:
-                tk.Label(row, text=dtext, bg=CARD, fg=MUTED,
-                         font=(FONT, 8)).pack(side="right", padx=(0, 6))
+                extra = " · 已完成" if done else ""
+                m = tk.Label(box, text="%s 创建%s" % (dtext, extra), bg=CARD,
+                             fg=MUTED, font=(FONT, 8), anchor="w")
+                m.pack(anchor="w")
+                m.bind("<Button-1>", lambda e, i=i: self.toggle(i))
 
             x = tk.Label(row, text="\u2715", bg=CARD, fg=MUTED, cursor="hand2",
                          font=(FONT, 9))
