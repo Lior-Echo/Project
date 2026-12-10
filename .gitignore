@@ -10,6 +10,7 @@ dist/
 
 # ---- 运行时生成的数据（含个人任务，不应提交）----
 tasks.json
+habits.json
 settings.json
 _show.flag
 

@@ -32,9 +32,12 @@ if getattr(sys, "frozen", False):
 else:
     BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "tasks.json")
+HABITS = os.path.join(BASE, "habits.json")
 SETTINGS = os.path.join(BASE, "settings.json")
 ICON = os.path.join(BASE, "note.ico")
 SHOW_FLAG = os.path.join(BASE, "_show.flag")
+
+REMIND_HOUR = 20      # 每天晚上 8 点提醒打卡
 
 APP_NAME = "DesktopNote"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -146,6 +149,8 @@ class TodoApp:
     def __init__(self, root):
         self.root = root
         self.tasks = self.load()
+        self.habits = self.load_habits()
+        self.view = "tasks"          # tasks / habits
         self.settings = self.load_settings()
 
         h = int(self.settings.get("height", DEFAULT_H))
@@ -186,6 +191,22 @@ class TodoApp:
         for w in (head, self.date_lbl, self.week_lbl):
             w.bind("<Double-Button-1>", self.dock_top)
 
+        # ---------- 标签页 ----------
+        tabs = tk.Frame(root, bg=BG)
+        tabs.pack(fill="x", padx=12, pady=(8, 0))
+
+        self.tab_tasks = tk.Label(tabs, text="今日任务", bg=BG, fg=MUTED,
+                                  font=(FONT, 10, "bold"), cursor="hand2",
+                                  padx=10, pady=4)
+        self.tab_tasks.pack(side="left")
+        self.tab_tasks.bind("<Button-1>", lambda e: self.switch_view("tasks"))
+
+        self.tab_habits = tk.Label(tabs, text="长期任务", bg=BG, fg=MUTED,
+                                   font=(FONT, 10), cursor="hand2",
+                                   padx=10, pady=4)
+        self.tab_habits.pack(side="left", padx=(2, 0))
+        self.tab_habits.bind("<Button-1>", lambda e: self.switch_view("habits"))
+
         # ---------- 底部 ----------
         self.grip = tk.Frame(root, bg=LINE, height=9, cursor="sb_v_double_arrow")
         self.grip.pack(side="bottom", fill="x")
@@ -196,11 +217,12 @@ class TodoApp:
 
         bottom = tk.Frame(root, bg=HEAD)
         bottom.pack(side="bottom", fill="x")
-        tk.Button(
+        self.clear_btn = tk.Button(
             bottom, text="清除已完成", command=self.clear_done, bg=HEAD, fg=MUTED,
             relief="flat", font=(FONT, 9), activebackground=LINE,
             activeforeground=FG, cursor="hand2",
-        ).pack(side="left", padx=8, pady=8)
+        )
+        self.clear_btn.pack(side="left", padx=8, pady=8)
         self.count_lbl = tk.Label(bottom, text="", bg=HEAD, fg=MUTED, font=(FONT, 9))
         self.count_lbl.pack(side="right", padx=12)
 
@@ -214,12 +236,12 @@ class TodoApp:
             highlightbackground=LINE, highlightcolor=ACCENT,
         )
         self.entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 6))
-        self.entry.bind("<Return>", self.add_task)
+        self.entry.bind("<Return>", self.on_submit)
         self.entry.bind("<Escape>", lambda e: self.entry.delete(0, "end"))
         self.entry.bind("<Key>", self.on_key)
 
         tk.Button(
-            top, text="+", command=self.add_task, bg=ACCENT, fg="#ffffff",
+            top, text="+", command=self.on_submit, bg=ACCENT, fg="#ffffff",
             relief="flat", width=3, font=(FONT, 11, "bold"),
             activebackground="#e8a444", activeforeground="#ffffff", cursor="hand2",
         ).pack(side="right")
@@ -247,6 +269,7 @@ class TodoApp:
             self.set_autostart(True)
 
         self.watch()
+        self.check_reminder()
 
     # ================= 托盘 =================
     def tray_image(self):
@@ -789,11 +812,188 @@ class TodoApp:
         self.save()
         self.render()
 
+    # ================= 标签页 =================
+    def switch_view(self, v):
+        self.view = v
+        if v == "habits":
+            self.entry.configure(highlightcolor=ACCENT)
+            self.entry.delete(0, "end")
+        self.update_tabs()
+        self.render()
+
+    def update_tabs(self):
+        try:
+            if self.view == "tasks":
+                self.tab_tasks.configure(fg=FG, font=(FONT, 10, "bold"))
+                self.tab_habits.configure(fg=MUTED, font=(FONT, 10))
+            else:
+                self.tab_habits.configure(fg=FG, font=(FONT, 10, "bold"))
+                self.tab_tasks.configure(fg=MUTED, font=(FONT, 10))
+        except Exception:
+            pass
+
+    def on_submit(self, event=None):
+        if self.view == "habits":
+            self.add_habit()
+        else:
+            self.add_task()
+
+    # ================= 长期任务 =================
+    def load_habits(self):
+        try:
+            with open(HABITS, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            out = []
+            for h in data:
+                if not isinstance(h, dict) or "text" not in h:
+                    continue
+                if not isinstance(h.get("records"), list):
+                    h["records"] = []
+                out.append(h)
+            return out
+        except Exception:
+            return []
+
+    def save_habits(self):
+        try:
+            with open(HABITS, "w", encoding="utf-8") as f:
+                json.dump(self.habits, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def add_habit(self):
+        text = self.entry.get().strip()
+        if not text:
+            return
+        self.habits.append({"text": text, "records": []})
+        self.entry.delete(0, "end")
+        self.save_habits()
+        self.render()
+
+    def habit_done_today(self, h):
+        return today().isoformat() in h.get("records", [])
+
+    def habit_streak(self, h):
+        recs = set(h.get("records", []))
+        d = today()
+        if d.isoformat() not in recs:
+            d -= datetime.timedelta(days=1)
+        n = 0
+        while d.isoformat() in recs:
+            n += 1
+            d -= datetime.timedelta(days=1)
+        return n
+
+    def toggle_habit(self, idx):
+        h = self.habits[idx]
+        t = today().isoformat()
+        recs = h.setdefault("records", [])
+        if t in recs:
+            recs.remove(t)
+        else:
+            recs.append(t)
+            recs.sort()
+        self.save_habits()
+        self.render()
+
+    def delete_habit(self, idx):
+        if 0 <= idx < len(self.habits):
+            del self.habits[idx]
+            self.save_habits()
+            self.render()
+
+    # ================= 打卡提醒 =================
+    def check_reminder(self):
+        try:
+            now = datetime.datetime.now()
+            tkey = now.date().isoformat()
+            if now.hour >= REMIND_HOUR and self.settings.get("last_remind") != tkey:
+                pending = [h for h in self.habits if not self.habit_done_today(h)]
+                if pending:
+                    self.settings["last_remind"] = tkey
+                    self.save_settings()
+                    self.notify("该打卡了",
+                                "还有 %d 个长期任务没打卡" % len(pending))
+        except Exception:
+            pass
+        self.root.after(60000, self.check_reminder)
+
+    def notify(self, title, msg):
+        # 托盘气泡优先；没有托盘就弹窗 + 叫出窗口
+        try:
+            if self.tray:
+                self.tray.notify(msg, title)
+                return
+        except Exception:
+            pass
+        try:
+            self.show_from_tray()
+            self.raise_above()
+        except Exception:
+            pass
+
     # ================= 渲染 =================
     def render(self):
         for w in self.list_frame.winfo_children():
             w.destroy()
+        self.update_tabs()
+        # 「清除已完成」只对今日任务有意义
+        try:
+            if self.view == "habits":
+                self.clear_btn.pack_forget()
+            elif not self.clear_btn.winfo_ismapped():
+                self.clear_btn.pack(side="left", padx=8, pady=8)
+        except Exception:
+            pass
+        if self.view == "habits":
+            self._render_habits()
+        else:
+            self._render_tasks()
 
+    def _render_habits(self):
+        if not self.habits:
+            tk.Label(
+                self.list_frame, text="还没有长期任务\n在上面输入，按回车添加",
+                bg=BG, fg=MUTED, font=(FONT, 9), justify="center",
+            ).pack(pady=60)
+
+        for i, h in enumerate(self.habits):
+            done = self.habit_done_today(h)
+            streak = self.habit_streak(h)
+            row = tk.Frame(self.list_frame, bg=CARD, highlightthickness=1,
+                           highlightbackground=LINE)
+            row.pack(fill="x", pady=3)
+
+            mark = tk.Label(
+                row, text=("\u2611" if done else "\u2610"), bg=CARD,
+                fg=(DONE_GREEN if done else MUTED),
+                font=(SYMBOL, 14, "bold" if done else "normal"), cursor="hand2",
+            )
+            mark.pack(side="left", padx=(8, 6), pady=6)
+            mark.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
+
+            f = tkfont.Font(family=FONT, size=10, overstrike=False)
+            lbl = tk.Label(
+                row, text=h["text"], bg=CARD, fg=FG, font=f,
+                anchor="w", justify="left", wraplength=170,
+            )
+            lbl.pack(side="left", fill="x", expand=True, pady=6)
+            lbl.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
+
+            sp = "连续 %d 天" % streak if streak > 0 else "未开始"
+            tk.Label(row, text=sp, bg=CARD, fg=DONE_GREEN if done else MUTED,
+                     font=(FONT, 8)).pack(side="right", padx=(0, 6))
+
+            x = tk.Label(row, text="\u2715", bg=CARD, fg=MUTED, cursor="hand2",
+                         font=(FONT, 9))
+            x.pack(side="right", padx=(0, 8))
+            x.bind("<Button-1>", lambda e, i=i: self.delete_habit(i))
+
+        total = len(self.habits)
+        done_n = sum(1 for h in self.habits if self.habit_done_today(h))
+        self.count_lbl.config(text="今日已打卡 %d / %d" % (done_n, total))
+
+    def _render_tasks(self):
         if not self.tasks:
             tk.Label(
                 self.list_frame, text="还没有任务\n在上面输入，按回车添加",
