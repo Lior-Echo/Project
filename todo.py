@@ -180,6 +180,7 @@ class TodoApp:
         self.tasks = self.load()
         self.habits = self.load_habits()
         self.history = self.load_history()
+        self.day_win = None
         self.view = "tasks"          # tasks / habits
         self.settings = self.load_settings()
 
@@ -986,25 +987,24 @@ class TodoApp:
             pass
 
     def refresh_history(self):
-        """把当前任务按日期汇总进 history（过去的日期只增不减，避免清空后丢记录）"""
+        """把当前任务按日期汇总进 history，连每条任务的名字一起存（过去的日期只增不减）"""
         by = {}
         for t in self.tasks:
             d = t.get("date") or today().isoformat()
-            rec = by.setdefault(d, [0, 0])
-            rec[0] += 1
+            rec = by.setdefault(d, {"total": 0, "done": 0, "items": []})
+            rec["total"] += 1
             if t.get("done"):
-                rec[1] += 1
+                rec["done"] += 1
+            rec["items"].append({"text": t.get("text", ""), "done": bool(t.get("done"))})
 
         tkey = today().isoformat()
         changed = False
-        for d, (total, done) in by.items():
-            old = self.history.get(d)
-            if d == tkey:
-                new = {"total": total, "done": done}
+        for d, rec in by.items():
+            old = self.history.get(d) or {}
+            if d == tkey or rec["total"] >= old.get("total", 0):
+                new = rec
             else:
-                o = old or {"total": 0, "done": 0}
-                new = {"total": max(o.get("total", 0), total),
-                       "done": max(o.get("done", 0), done)}
+                new = old
             if old != new:
                 self.history[d] = new
                 changed = True
@@ -1020,7 +1020,121 @@ class TodoApp:
             return len(self.tasks), sum(1 for t in self.tasks if t.get("done"))
         return 0, 0
 
+    def day_items(self, dt):
+        """取某天的任务明细：优先用 history 里存的，其次用今天的实时列表"""
+        key = dt.isoformat()
+        h = self.history.get(key) or {}
+        items = h.get("items")
+        if items:
+            return items
+        if dt == today():
+            return [{"text": t.get("text", ""), "done": bool(t.get("done"))} for t in self.tasks]
+        return []
+
+    def close_day(self):
+        if getattr(self, "day_win", None):
+            try:
+                self.day_win.destroy()
+            except Exception:
+                pass
+            self.day_win = None
+
+    def show_day(self, dt):
+        """点日历某天 → 弹出当天任务详情"""
+        self.close_day()
+
+        items = self.day_items(dt)
+        total = len(items)
+        done = sum(1 for i in items if i.get("done"))
+
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.configure(bg=LINE)
+        win.attributes("-topmost", True)
+        self.day_win = win
+
+        box = tk.Frame(win, bg=CARD)
+        box.pack(padx=1, pady=1, fill="both", expand=True)
+
+        head = tk.Frame(box, bg=CARD)
+        head.pack(fill="x", padx=10, pady=(8, 4))
+        title = "%d-%02d-%02d %s" % (dt.year, dt.month, dt.day, WEEK[dt.weekday()])
+        tk.Label(head, text=title, bg=CARD, fg=FG,
+                 font=(FONT, 9, "bold")).pack(side="left")
+        x = tk.Label(head, text="\u2715", bg=CARD, fg=MUTED, cursor="hand2",
+                     font=(FONT, 8))
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: self.close_day())
+
+        body = tk.Frame(box, bg=CARD)
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+
+        if not items:
+            text = "还没到这一天" if dt > today() else "这天没有任务"
+            tk.Label(body, text=text, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(pady=14)
+        else:
+            for it in items[:12]:
+                row = tk.Frame(body, bg=CARD)
+                row.pack(fill="x", pady=1)
+                ok = bool(it.get("done"))
+                tk.Label(row, text=("\u2611" if ok else "\u2610"), bg=CARD,
+                         fg=(DONE_GREEN if ok else MUTED),
+                         font=(SYMBOL, 11)).pack(side="left", padx=(0, 5))
+                tk.Label(row, text=it.get("text", ""), bg=CARD,
+                         fg=(DONE_TEXT if ok else FG), font=(FONT, 9),
+                         anchor="w", justify="left",
+                         wraplength=220).pack(side="left", fill="x", expand=True)
+            if len(items) > 12:
+                tk.Label(body, text="… 还有 %d 条" % (len(items) - 12), bg=CARD,
+                         fg=MUTED, font=(FONT, 8)).pack(anchor="w")
+
+        foot = tk.Frame(box, bg=HEAD)
+        foot.pack(fill="x")
+        if total:
+            color = DONE_GREEN if done == total else "#b03a3a"
+            tk.Label(foot, text="完成 %d / %d" % (done, total), bg=HEAD,
+                     fg=color, font=(FONT, 8, "bold")).pack(side="left", padx=10, pady=4)
+        else:
+            tk.Label(foot, text="—", bg=HEAD, fg=MUTED,
+                     font=(FONT, 8)).pack(side="left", padx=10, pady=4)
+
+        # 定位：在窗口中间偏下
+        win.update_idletasks()
+        w = win.winfo_reqwidth()
+        h = win.winfo_reqheight()
+        rx = self.root.winfo_rootx()
+        ry = self.root.winfo_rooty()
+        rw = self.root.winfo_width()
+        rh = self.root.winfo_height()
+        px = rx + max(0, (rw - w) // 2)
+        py = ry + max(0, (rh - h) // 2 - 40)
+        # 别让弹窗跑出屏幕
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        w = max(240, w)
+        px = max(4, min(px, sw - w - 4))
+        py = max(4, min(py, sh - h - 40))
+        win.geometry("%dx%d+%d+%d" % (w, h, px, py))
+
+        win.bind("<Escape>", lambda e: self.close_day())
+        self.root.after(120, lambda: self.root.bind("<Button-1>", self._close_day_if_outside, add="+"))
+
+    def _close_day_if_outside(self, event=None):
+        if not getattr(self, "day_win", None):
+            return
+        try:
+            w = self.day_win
+            px, py = w.winfo_rootx(), w.winfo_rooty()
+            pw, ph = w.winfo_width(), w.winfo_height()
+            mx = self.root.winfo_pointerx()
+            my = self.root.winfo_pointery()
+            if not (px <= mx <= px + pw and py <= my <= py + ph):
+                self.close_day()
+        except Exception:
+            self.close_day()
+
     def build_calendar(self):
+        self.close_day()
         for w in self.cal_frame.winfo_children():
             w.destroy()
 
@@ -1058,10 +1172,11 @@ class TodoApp:
                 else:
                     bg, fg = "#f0b6b6", "#8a2020"
                 cell = tk.Label(grid, text=str(d), bg=bg, fg=fg,
-                                font=(FONT, 7), width=3, pady=1)
+                                font=(FONT, 7), width=3, pady=1, cursor="hand2")
                 if dt == td:
                     cell.configure(relief="solid", bd=1)
                 cell.grid(row=r, column=c, padx=1, pady=1)
+                cell.bind("<Button-1>", lambda e, dt=dt: self.show_day(dt))
 
     # ================= 渲染 =================
     def render(self):
