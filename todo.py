@@ -15,6 +15,7 @@ import time
 import math
 import ctypes
 import threading
+import calendar as _cal
 import datetime
 import tkinter as tk
 from tkinter import font as tkfont
@@ -33,6 +34,7 @@ else:
     BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "tasks.json")
 HABITS = os.path.join(BASE, "habits.json")
+HISTORY = os.path.join(BASE, "history.json")
 SETTINGS = os.path.join(BASE, "settings.json")
 ICON = os.path.join(BASE, "note.ico")
 SHOW_FLAG = os.path.join(BASE, "_show.flag")
@@ -59,8 +61,8 @@ SYMBOL = "Segoe UI Symbol"
 WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 WIDTH = 400
-MIN_H = 360
-DEFAULT_H = 540
+MIN_H = 430
+DEFAULT_H = 620
 
 EDGE_SNAP = 8
 EDGE_STRIP = 0     # 0 = 完全隐藏
@@ -177,6 +179,7 @@ class TodoApp:
         self.root = root
         self.tasks = self.load()
         self.habits = self.load_habits()
+        self.history = self.load_history()
         self.view = "tasks"          # tasks / habits
         self.settings = self.load_settings()
 
@@ -253,6 +256,10 @@ class TodoApp:
         self.count_lbl = tk.Label(bottom, text="", bg=HEAD, fg=MUTED, font=(FONT, 9))
         self.count_lbl.pack(side="right", padx=12)
 
+        # ---------- 日历 ----------
+        self.cal_frame = tk.Frame(root, bg=BG)
+        self.cal_frame.pack(side="bottom", fill="x", padx=10, pady=(2, 4))
+
         # ---------- 输入区 ----------
         top = tk.Frame(root, bg=BG)
         top.pack(fill="x", padx=12, pady=(10, 6))
@@ -278,6 +285,7 @@ class TodoApp:
         self.list_frame.pack(fill="both", expand=True, padx=12, pady=4)
 
         self.entry.focus_set()
+        self.refresh_history()
         self.render()
         self.tick()
 
@@ -798,6 +806,7 @@ class TodoApp:
                 json.dump(self.tasks, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
+        self.refresh_history()
 
     def load_settings(self):
         try:
@@ -960,6 +969,100 @@ class TodoApp:
         except Exception:
             pass
 
+    # ================= 打卡日历 =================
+    def load_history(self):
+        try:
+            with open(HISTORY, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_history(self):
+        try:
+            with open(HISTORY, "w", encoding="utf-8") as f:
+                json.dump(self.history, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def refresh_history(self):
+        """把当前任务按日期汇总进 history（过去的日期只增不减，避免清空后丢记录）"""
+        by = {}
+        for t in self.tasks:
+            d = t.get("date") or today().isoformat()
+            rec = by.setdefault(d, [0, 0])
+            rec[0] += 1
+            if t.get("done"):
+                rec[1] += 1
+
+        tkey = today().isoformat()
+        changed = False
+        for d, (total, done) in by.items():
+            old = self.history.get(d)
+            if d == tkey:
+                new = {"total": total, "done": done}
+            else:
+                o = old or {"total": 0, "done": 0}
+                new = {"total": max(o.get("total", 0), total),
+                       "done": max(o.get("done", 0), done)}
+            if old != new:
+                self.history[d] = new
+                changed = True
+        if changed:
+            self.save_history()
+
+    def day_stat(self, d):
+        key = d.isoformat()
+        h = self.history.get(key)
+        if h and h.get("total", 0) > 0:
+            return h.get("total", 0), h.get("done", 0)
+        if d == today():
+            return len(self.tasks), sum(1 for t in self.tasks if t.get("done"))
+        return 0, 0
+
+    def build_calendar(self):
+        for w in self.cal_frame.winfo_children():
+            w.destroy()
+
+        td = today()
+        y, m = td.year, td.month
+
+        head = tk.Frame(self.cal_frame, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="%d年%d月" % (y, m), bg=BG, fg=MUTED,
+                 font=(FONT, 8, "bold")).pack(side="left")
+        tk.Label(head, text="绿=全部完成  红=未完成", bg=BG, fg=MUTED,
+                 font=(FONT, 7)).pack(side="right")
+
+        grid = tk.Frame(self.cal_frame, bg=BG)
+        grid.pack(pady=(2, 0))
+
+        for i, wd in enumerate(["一", "二", "三", "四", "五", "六", "日"]):
+            tk.Label(grid, text=wd, bg=BG, fg=MUTED, font=(FONT, 7),
+                     width=3).grid(row=0, column=i, padx=1)
+
+        weeks = _cal.Calendar(firstweekday=0).monthdayscalendar(y, m)
+        for r, week in enumerate(weeks, start=1):
+            for c, d in enumerate(week):
+                if d == 0:
+                    tk.Label(grid, text="", bg=BG, width=3).grid(row=r, column=c, padx=1, pady=1)
+                    continue
+                dt = datetime.date(y, m, d)
+                total, done = self.day_stat(dt)
+                if dt > td:
+                    bg, fg = "#f7f1e2", "#cdc6b8"
+                elif total == 0:
+                    bg, fg = "#efe9db", MUTED
+                elif done >= total:
+                    bg, fg = "#a8d8b0", "#1f5f2c"
+                else:
+                    bg, fg = "#f0b6b6", "#8a2020"
+                cell = tk.Label(grid, text=str(d), bg=bg, fg=fg,
+                                font=(FONT, 7), width=3, pady=1)
+                if dt == td:
+                    cell.configure(relief="solid", bd=1)
+                cell.grid(row=r, column=c, padx=1, pady=1)
+
     # ================= 渲染 =================
     def render(self):
         for w in self.list_frame.winfo_children():
@@ -977,6 +1080,7 @@ class TodoApp:
             self._render_habits()
         else:
             self._render_tasks()
+        self.build_calendar()
 
     def _render_habits(self):
         if not self.habits:
