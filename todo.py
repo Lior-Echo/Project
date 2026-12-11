@@ -34,7 +34,6 @@ else:
     BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "tasks.json")
 HABITS = os.path.join(BASE, "habits.json")
-HISTORY = os.path.join(BASE, "history.json")
 SETTINGS = os.path.join(BASE, "settings.json")
 ICON = os.path.join(BASE, "note.ico")
 SHOW_FLAG = os.path.join(BASE, "_show.flag")
@@ -179,7 +178,6 @@ class TodoApp:
         self.root = root
         self.tasks = self.load()
         self.habits = self.load_habits()
-        self.history = self.load_history()
         self.day_win = None
         self.view = "tasks"          # tasks / habits
         self.settings = self.load_settings()
@@ -286,7 +284,6 @@ class TodoApp:
         self.list_frame.pack(fill="both", expand=True, padx=12, pady=4)
 
         self.entry.focus_set()
-        self.refresh_history()
         self.render()
         self.tick()
 
@@ -807,7 +804,6 @@ class TodoApp:
                 json.dump(self.tasks, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
-        self.refresh_history()
 
     def load_settings(self):
         try:
@@ -970,66 +966,37 @@ class TodoApp:
         except Exception:
             pass
 
-    # ================= 打卡日历 =================
-    def load_history(self):
-        try:
-            with open(HISTORY, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+    # ================= 打卡日历（长期任务专用） =================
+    def habit_created_date(self, h):
+        s = h.get("created")
+        if s:
+            try:
+                return datetime.date.fromisoformat(s[:10])
+            except Exception:
+                pass
+        recs = h.get("records") or []
+        if recs:
+            try:
+                return datetime.date.fromisoformat(min(recs))
+            except Exception:
+                pass
+        return today()
 
-    def save_history(self):
-        try:
-            with open(HISTORY, "w", encoding="utf-8") as f:
-                json.dump(self.history, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-
-    def refresh_history(self):
-        """把当前任务按日期汇总进 history，连每条任务的名字一起存（过去的日期只增不减）"""
-        by = {}
-        for t in self.tasks:
-            d = t.get("date") or today().isoformat()
-            rec = by.setdefault(d, {"total": 0, "done": 0, "items": []})
-            rec["total"] += 1
-            if t.get("done"):
-                rec["done"] += 1
-            rec["items"].append({"text": t.get("text", ""), "done": bool(t.get("done"))})
-
-        tkey = today().isoformat()
-        changed = False
-        for d, rec in by.items():
-            old = self.history.get(d) or {}
-            if d == tkey or rec["total"] >= old.get("total", 0):
-                new = rec
-            else:
-                new = old
-            if old != new:
-                self.history[d] = new
-                changed = True
-        if changed:
-            self.save_history()
-
-    def day_stat(self, d):
-        key = d.isoformat()
-        h = self.history.get(key)
-        if h and h.get("total", 0) > 0:
-            return h.get("total", 0), h.get("done", 0)
-        if d == today():
-            return len(self.tasks), sum(1 for t in self.tasks if t.get("done"))
-        return 0, 0
+    def habit_day_stat(self, dt):
+        """那天已经存在的习惯里，有几个打了卡"""
+        existing = [h for h in self.habits if self.habit_created_date(h) <= dt]
+        if not existing:
+            return 0, 0
+        done = sum(1 for h in existing if dt.isoformat() in (h.get("records") or []))
+        return len(existing), done
 
     def day_items(self, dt):
-        """取某天的任务明细：优先用 history 里存的，其次用今天的实时列表"""
-        key = dt.isoformat()
-        h = self.history.get(key) or {}
-        items = h.get("items")
-        if items:
-            return items
-        if dt == today():
-            return [{"text": t.get("text", ""), "done": bool(t.get("done"))} for t in self.tasks]
-        return []
+        items = []
+        for h in self.habits:
+            if self.habit_created_date(h) <= dt:
+                items.append({"text": h.get("text", ""),
+                              "done": dt.isoformat() in (h.get("records") or [])})
+        return items
 
     def close_day(self):
         if getattr(self, "day_win", None):
@@ -1040,7 +1007,7 @@ class TodoApp:
             self.day_win = None
 
     def show_day(self, dt):
-        """点日历某天 → 弹出当天任务详情"""
+        """点日历某天 → 弹出当天打卡详情"""
         self.close_day()
 
         items = self.day_items(dt)
@@ -1070,7 +1037,7 @@ class TodoApp:
         body.pack(fill="both", expand=True, padx=10, pady=(0, 6))
 
         if not items:
-            text = "还没到这一天" if dt > today() else "这天没有任务"
+            text = "还没到这一天" if dt > today() else "这天还没有长期任务"
             tk.Label(body, text=text, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(pady=14)
         else:
             for it in items[:12]:
@@ -1092,13 +1059,12 @@ class TodoApp:
         foot.pack(fill="x")
         if total:
             color = DONE_GREEN if done == total else "#b03a3a"
-            tk.Label(foot, text="完成 %d / %d" % (done, total), bg=HEAD,
+            tk.Label(foot, text="已打卡 %d / %d" % (done, total), bg=HEAD,
                      fg=color, font=(FONT, 8, "bold")).pack(side="left", padx=10, pady=4)
         else:
             tk.Label(foot, text="—", bg=HEAD, fg=MUTED,
                      font=(FONT, 8)).pack(side="left", padx=10, pady=4)
 
-        # 定位：在窗口中间偏下
         win.update_idletasks()
         w = win.winfo_reqwidth()
         h = win.winfo_reqheight()
@@ -1108,7 +1074,6 @@ class TodoApp:
         rh = self.root.winfo_height()
         px = rx + max(0, (rw - w) // 2)
         py = ry + max(0, (rh - h) // 2 - 40)
-        # 别让弹窗跑出屏幕
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         w = max(240, w)
@@ -1145,7 +1110,7 @@ class TodoApp:
         head.pack(fill="x")
         tk.Label(head, text="%d年%d月" % (y, m), bg=BG, fg=MUTED,
                  font=(FONT, 8, "bold")).pack(side="left")
-        tk.Label(head, text="绿=全部完成  红=未完成", bg=BG, fg=MUTED,
+        tk.Label(head, text="绿=全部打卡  红=漏了几天", bg=BG, fg=MUTED,
                  font=(FONT, 7)).pack(side="right")
 
         grid = tk.Frame(self.cal_frame, bg=BG)
@@ -1162,7 +1127,7 @@ class TodoApp:
                     tk.Label(grid, text="", bg=BG, width=3).grid(row=r, column=c, padx=1, pady=1)
                     continue
                 dt = datetime.date(y, m, d)
-                total, done = self.day_stat(dt)
+                total, done = self.habit_day_stat(dt)
                 if dt > td:
                     bg, fg = "#f7f1e2", "#cdc6b8"
                 elif total == 0:
@@ -1177,7 +1142,6 @@ class TodoApp:
                     cell.configure(relief="solid", bd=1)
                 cell.grid(row=r, column=c, padx=1, pady=1)
                 cell.bind("<Button-1>", lambda e, dt=dt: self.show_day(dt))
-
     # ================= 渲染 =================
     def render(self):
         for w in self.list_frame.winfo_children():
@@ -1193,9 +1157,11 @@ class TodoApp:
             pass
         if self.view == "habits":
             self._render_habits()
+            self.build_calendar()
         else:
             self._render_tasks()
-        self.build_calendar()
+            for w in self.cal_frame.winfo_children():
+                w.destroy()
 
     def _render_habits(self):
         if not self.habits:
