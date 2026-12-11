@@ -935,6 +935,87 @@ class TodoApp:
             del self.habits[idx]
             self.save_habits()
             self.render()
+    # ================= 编辑 =================
+    def edit_item(self, kind, idx):
+        """右键 → 弹小窗编辑文字"""
+        if kind == "task":
+            if not (0 <= idx < len(self.tasks)):
+                return
+            cur = self.tasks[idx].get("text", "")
+            title = "编辑任务"
+        else:
+            if not (0 <= idx < len(self.habits)):
+                return
+            cur = self.habits[idx].get("text", "")
+            title = "编辑长期任务"
+
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=CARD)
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+
+        tk.Label(win, text=title, bg=CARD, fg=MUTED, font=(FONT, 8)).pack(anchor="w", padx=12, pady=(10, 4))
+
+        ent = tk.Entry(win, bg=CARD, fg=FG, insertbackground=FG, relief="flat",
+                       font=(FONT, 10), highlightthickness=1,
+                       highlightbackground=LINE, highlightcolor=ACCENT, width=30)
+        ent.pack(padx=12, pady=(0, 8), ipady=5, fill="x")
+        ent.insert(0, cur)
+        ent.select_range(0, "end")
+        ent.focus_set()
+
+        row = tk.Frame(win, bg=CARD)
+        row.pack(fill="x", padx=12, pady=(0, 10))
+
+        def do_save(event=None):
+            text = ent.get().strip()
+            if text:
+                if kind == "task":
+                    self.tasks[idx]["text"] = text
+                    self.save()
+                else:
+                    self.habits[idx]["text"] = text
+                    self.save_habits()
+                win.destroy()
+                self.render()
+
+        def do_cancel(event=None):
+            win.destroy()
+            try:
+                self.root.focus_set()
+            except Exception:
+                pass
+
+        tk.Button(row, text="保存", command=do_save, bg=ACCENT, fg="#ffffff",
+                  relief="flat", font=(FONT, 9), activebackground="#e8a444",
+                  activeforeground="#ffffff", cursor="hand2", width=8).pack(side="right")
+        tk.Button(row, text="取消", command=do_cancel, bg=HEAD, fg=MUTED,
+                  relief="flat", font=(FONT, 9), activebackground=LINE,
+                  activeforeground=FG, cursor="hand2", width=6).pack(side="right", padx=(0, 6))
+
+        ent.bind("<Return>", do_save)
+        ent.bind("<Escape>", do_cancel)
+        win.bind("<Escape>", do_cancel)
+
+        # 贴在窗口上方居中
+        win.update_idletasks()
+        w = max(320, win.winfo_reqwidth())
+        h = win.winfo_reqheight()
+        rx = self.root.winfo_rootx()
+        ry = self.root.winfo_rooty()
+        rw = self.root.winfo_width()
+        px = rx + max(0, (rw - w) // 2)
+        py = ry + 80
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        px = max(4, min(px, sw - w - 4))
+        py = max(4, min(py, sh - h - 40))
+        win.geometry("%dx%d+%d+%d" % (w, h, px, py))
+        try:
+            win.grab_set()
+        except Exception:
+            pass
 
     # ================= 打卡提醒 =================
     def check_reminder(self):
@@ -1194,6 +1275,7 @@ class TodoApp:
             )
             lbl.pack(anchor="w")
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle_habit(i))
+            lbl.bind("<Button-3>", lambda e, i=i: self.edit_item("habit", i))
 
             # 第一行：创建时间（永远绝对）
             when = fmt_when(h)
@@ -1258,6 +1340,7 @@ class TodoApp:
             )
             lbl.pack(anchor="w")
             lbl.bind("<Button-1>", lambda e, i=i: self.toggle(i))
+            lbl.bind("<Button-3>", lambda e, i=i: self.edit_item("task", i))
 
             dtext = fmt_when(t)
             if dtext:
